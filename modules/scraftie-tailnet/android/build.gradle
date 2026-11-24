@@ -1,0 +1,38 @@
+def safeExtGet(prop, fallback) {
+  rootProject.ext.has(prop) ? rootProject.ext.get(prop) : fallback
+}
+
+apply plugin: 'com.android.library'
+apply plugin: 'kotlin-android'
+
+group = 'com.quecian.scraftiemusic.tailnet'
+version = '1.0.0'
+
+android {
+  namespace = "com.quecian.scraftiemusic.tailnet"
+  compileSdkVersion safeExtGet("compileSdkVersion", 36)
+
+  defaultConfig {
+    minSdkVersion safeExtGet("minSdkVersion", 24)
+    targetSdkVersion safeExtGet("targetSdkVersion", 36)
+  }
+
+  compileOptions {
+    sourceCompatibility JavaVersion.VERSION_17
+    targetCompatibility JavaVersion.VERSION_17
+  }
+  kotlinOptions {
+    jvmTarget = "17"
+  }
+}
+
+repositories {
+  mavenCentral()
+}
+
+dependencies {
+  implementation project(':expo-modules-core')
+  // tailnet.aar is produced by gomobile from native/tailnet-bridge
+  // (see native/tailnet-bridge/BUILD.md) and dropped into libs/.
+  implementation fileTree(dir: 'libs', include: ['*.aar'])
+}
