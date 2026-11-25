@@ -34,5 +34,5 @@ dependencies {
   implementation project(':expo-modules-core')
   // tailnet.aar is produced by gomobile from native/tailnet-bridge
   // (see native/tailnet-bridge/BUILD.md) and dropped into libs/.
-  implementation fileTree(dir: 'libs', include: ['*.aar'])
+  compileOnly fileTree(dir: 'libs', include: ['*.aar'])
 }

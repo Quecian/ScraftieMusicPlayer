@@ -45,3 +45,9 @@ example
 # native build outputs
 build/
 .cxx/
+
+android/keystore.properties
+
+credentials.json
+**/credentials.json
+*.keystore
