@@ -1,331 +1,188 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useMemo } from 'react';
 import {
-  ActivityIndicator,
-  FlatList,
-  Image,
   Pressable,
   RefreshControl,
+  ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import { router } from 'expo-router';
+import { Search } from 'lucide-react-native';
 
 import { ConnectForm } from '@/components/connect-form';
 import {
-  clearSession,
-  coverArtUrl,
-  formatDuration,
-  getAlbumList,
-  search,
-  type Album,
-  type SearchResults,
-  type Session,
-} from '@/lib/subsonic';
-import { playSong } from '@/services/playback';
+  AlbumSectionRow,
+  ArtistSectionRow,
+  SectionHeader,
+  TrackCarousel,
+} from '@/components/home-sections';
+import { ScreenHeader } from '@/components/screen-header';
+import { SectionSkeleton, SkeletonSections } from '@/components/screen-skeleton';
+import type { ThemePalette } from '@/constants/theme';
+import { useTheme } from '@/hooks/use-theme';
+import type { Session } from '@/lib/subsonic';
+import {
+  loadSection,
+  SECTION_KINDS,
+  SECTION_ORDER,
+  type SectionData,
+  type SectionKey,
+  type SectionKind,
+} from '@/services/home-sections';
 import { useStore } from '@/store/use-store';
 
-type ListMode = 'newest' | 'alphabeticalByName' | 'random';
-
-export default function LibraryScreen() {
+/**
+ * Home (rebuilt 2026-11-28, DeGarrius's spec after the Symfonium
+ * reference): NOT the Albums grid — a vertical scroll of titled,
+ * horizontally swipeable sections, top 20 each, Midnight Vinyl
+ * bordered cards. Tapping a section title opens its complete list
+ * on /section/[key]. Albums keep their own full grid there (and on
+ * the drawer's screens); the album sort sheet that used to live on
+ * this screen went away with the grid.
+ */
+export default function HomeScreen() {
   const session = useStore((s) => s.session);
   const restoring = useStore((s) => s.restoring);
+  const theme = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
 
   if (restoring) {
+    // Session restore is the app's first paint: skeleton sections
+    // in the opaque root (navigation pass, 2026-12-08), never a
+    // spinner floating over whatever the stack had beneath.
     return (
-      <View style={styles.center}>
-        <ActivityIndicator color="#fff" size="large" />
+      <View style={styles.container}>
+        <ScreenHeader title="Home" />
+        <ScrollView contentContainerStyle={styles.scrollContent}>
+          <SkeletonSections kinds={RESTORE_SKELETON_KINDS} />
+        </ScrollView>
       </View>
     );
   }
   if (!session) return <ConnectForm />;
-  return <Library session={session} />;
+  return <Home session={session} />;
 }
 
-function Library({ session }: { session: Session }) {
-  const setSession = useStore((s) => s.setSession);
-  const [mode, setMode] = useState<ListMode>('newest');
-  const [albums, setAlbums] = useState<Album[]>([]);
-  const [loading, setLoading] = useState(true);
+const RESTORE_SKELETON_KINDS: SectionKind[] = ['tracks', 'albums', 'artists', 'albums'];
+
+function isSectionEmpty(data: SectionData): boolean {
+  return data.albums.length === 0 && data.songs.length === 0 && data.artists.length === 0;
+}
+
+function Home({ session }: { session: Session }) {
+  const theme = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+  // Sections stream in one by one (navigation pass, 2026-12-08):
+  // every key starts pending and renders its own skeleton block
+  // until ITS data lands, then swaps to the real section in
+  // place, inside the screen's opaque root. A section that
+  // resolves empty renders nothing, exactly as before. The old
+  // shape waited for ALL sections behind one centered spinner,
+  // so the screen showed a spinner (and, before the per-screen
+  // backdrops, whatever was beneath it) until the slowest source
+  // answered. A run id keeps a stale load from landing after a
+  // refresh restarts the stream.
+  const [pending, setPending] = useState<SectionKey[]>(SECTION_ORDER);
+  const [loaded, setLoaded] = useState<Partial<Record<SectionKey, SectionData | null>>>({});
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const runRef = useRef(0);
 
-  const [query, setQuery] = useState('');
-  const [results, setResults] = useState<SearchResults | null>(null);
-  const [searching, setSearching] = useState(false);
-
-  const loadAlbums = useCallback(async () => {
-    setError(null);
-    try {
-      setAlbums(await getAlbumList(session, mode, 60));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not load your library.');
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, [session, mode]);
-
-  useEffect(() => {
-    setLoading(true);
-    loadAlbums();
-  }, [loadAlbums]);
+  const load = useCallback(async () => {
+    const run = ++runRef.current;
+    setPending(SECTION_ORDER);
+    setLoaded({});
+    await Promise.all(
+      SECTION_ORDER.map(async (key) => {
+        const data = await loadSection(session, key, false).catch(() => null);
+        if (runRef.current !== run) return;
+        setLoaded((prev) => ({ ...prev, [key]: data }));
+        setPending((prev) => prev.filter((k) => k !== key));
+      }),
+    );
+    if (runRef.current === run) setRefreshing(false);
+  }, [session]);
 
   useEffect(() => {
-    const q = query.trim();
-    if (!q) {
-      setResults(null);
-      setSearching(false);
-      return;
-    }
-    setSearching(true);
-    const timer = setTimeout(async () => {
-      try {
-        setResults(await search(session, q));
-      } catch {
-        setResults({ albums: [], songs: [], artists: [] });
-      } finally {
-        setSearching(false);
-      }
-    }, 350);
-    return () => clearTimeout(timer);
-  }, [query, session]);
+    void load();
+  }, [load]);
 
-  async function onLogout() {
-    await clearSession();
-    setSession(null);
-  }
-
-  const searchingActive = query.trim().length > 0;
+  const anyVisible = SECTION_ORDER.some((key) => {
+    const data = loaded[key];
+    return data != null && !isSectionEmpty(data);
+  });
 
   return (
     <View style={styles.container}>
-      <View style={styles.searchRow}>
-        <TextInput
-          style={styles.searchInput}
-          value={query}
-          onChangeText={setQuery}
-          placeholder="Search albums, songs, artists"
-          placeholderTextColor="#777"
-          autoCapitalize="none"
-          autoCorrect={false}
-        />
-        <Pressable onPress={onLogout} hitSlop={10} style={styles.logout}>
-          <Text style={styles.logoutText}>Log out</Text>
-        </Pressable>
-      </View>
+      <ScreenHeader
+        title="Home"
+        right={
+          <Pressable
+            hitSlop={8}
+            style={styles.headerButton}
+            onPress={() => router.push('/search')}>
+            <Search size={20} color={theme.text} />
+          </Pressable>
+        }
+      />
 
-      {searchingActive ? (
-        <SearchView session={session} results={results} searching={searching} />
-      ) : (
-        <>
-          <View style={styles.modeRow}>
-            {(
-              [
-                ['newest', 'Newest'],
-                ['alphabeticalByName', 'A–Z'],
-                ['random', 'Random'],
-              ] as [ListMode, string][]
-            ).map(([value, label]) => (
-              <Pressable
-                key={value}
-                onPress={() => setMode(value)}
-                style={[styles.chip, mode === value && styles.chipActive]}>
-                <Text style={[styles.chipText, mode === value && styles.chipTextActive]}>
-                  {label}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
+      {/* No fake search bar here (his ruling, 2026-12-08): the
+          header's search icon above already opens /search, and
+          one door is enough. */}
 
-          {loading ? (
-            <View style={styles.center}>
-              <ActivityIndicator color="#fff" size="large" />
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => {
+              setRefreshing(true);
+              void load();
+            }}
+            tintColor={theme.amber}
+          />
+        }>
+        {SECTION_ORDER.map((key) => {
+          if (pending.includes(key)) {
+            return <SectionSkeleton key={key} kind={SECTION_KINDS[key]} />;
+          }
+          const section = loaded[key];
+          if (section == null || isSectionEmpty(section)) return null;
+          return (
+            <View key={section.key}>
+              <SectionHeader section={section} />
+              {section.kind === 'albums' ? (
+                <AlbumSectionRow session={session} section={section} />
+              ) : section.kind === 'artists' ? (
+                <ArtistSectionRow session={session} section={section} />
+              ) : (
+                // Every track section is the shared paged carousel
+                // (his ruling, 2026-12-07) — Most Played included.
+                <TrackCarousel session={session} section={section} />
+              )}
             </View>
-          ) : error ? (
-            <View style={styles.center}>
-              <Text style={styles.error}>{error}</Text>
-              <Text style={styles.hint}>Pull down on the album list to retry.</Text>
-            </View>
-          ) : (
-            <FlatList
-              data={albums}
-              keyExtractor={(a) => a.id}
-              numColumns={2}
-              columnWrapperStyle={styles.gridRow}
-              contentContainerStyle={styles.gridContent}
-              refreshControl={
-                <RefreshControl
-                  refreshing={refreshing}
-                  onRefresh={() => {
-                    setRefreshing(true);
-                    loadAlbums();
-                  }}
-                  tintColor="#fff"
-                />
-              }
-              renderItem={({ item }) => <AlbumCard session={session} album={item} />}
-            />
-          )}
-        </>
-      )}
+          );
+        })}
+        {pending.length === 0 && !anyVisible ? (
+          <Text style={styles.hint}>
+            Nothing to show yet — play a song or star a favorite and this page fills in.
+          </Text>
+        ) : null}
+      </ScrollView>
     </View>
   );
 }
 
-function AlbumCard({ session, album }: { session: Session; album: Album }) {
-  const art = coverArtUrl(session, album.coverArt, 300);
-  return (
-    <Pressable
-      style={styles.card}
-      onPress={() => router.push({ pathname: '/album/[id]', params: { id: album.id } })}>
-      {art ? (
-        <Image source={{ uri: art }} style={styles.cardArt} />
-      ) : (
-        <View style={[styles.cardArt, styles.cardArtPlaceholder]} />
-      )}
-      <Text style={styles.cardTitle} numberOfLines={1}>
-        {album.name}
-      </Text>
-      <Text style={styles.cardArtist} numberOfLines={1}>
-        {album.artist}
-        {album.year ? ` · ${album.year}` : ''}
-      </Text>
-    </Pressable>
-  );
-}
-
-function SearchView({
-  session,
-  results,
-  searching,
-}: {
-  session: Session;
-  results: SearchResults | null;
-  searching: boolean;
-}) {
-  if (searching || !results) {
-    return (
-      <View style={styles.center}>
-        <ActivityIndicator color="#fff" />
-      </View>
-    );
-  }
-  const empty =
-    results.albums.length === 0 && results.songs.length === 0 && results.artists.length === 0;
-  if (empty) {
-    return (
-      <View style={styles.center}>
-        <Text style={styles.hint}>No matches on your server.</Text>
-      </View>
-    );
-  }
-  type Row =
-    | { kind: 'album'; album: Album }
-    | { kind: 'song'; song: SearchResults['songs'][number] };
-  const rows: Row[] = [
-    ...results.albums.map((a): Row => ({ kind: 'album', album: a })),
-    ...results.songs.map((s): Row => ({ kind: 'song', song: s })),
-  ];
-  return (
-    <FlatList
-      data={rows}
-      keyExtractor={(item, idx) =>
-        item.kind === 'album' ? `album-${item.album.id}` : `song-${item.song.id}-${idx}`
-      }
-      contentContainerStyle={styles.listContent}
-      renderItem={({ item }) => {
-        if (item.kind === 'album') {
-          const art = coverArtUrl(session, item.album.coverArt, 200);
-          return (
-            <Pressable
-              style={styles.listRow}
-              onPress={() =>
-                router.push({ pathname: '/album/[id]', params: { id: item.album.id } })
-              }>
-              {art ? (
-                <Image source={{ uri: art }} style={styles.listArt} />
-              ) : (
-                <View style={[styles.listArt, styles.cardArtPlaceholder]} />
-              )}
-              <View style={styles.listText}>
-                <Text style={styles.listTitle} numberOfLines={1}>
-                  {item.album.name}
-                </Text>
-                <Text style={styles.listSub} numberOfLines={1}>
-                  Album · {item.album.artist}
-                </Text>
-              </View>
-            </Pressable>
-          );
-        }
-        const song = item.song;
-        return (
-          <Pressable style={styles.listRow} onPress={() => playSong(session, song)}>
-            <View style={[styles.listArt, styles.cardArtPlaceholder]}>
-              <Text style={styles.playGlyph}>▶</Text>
-            </View>
-            <View style={styles.listText}>
-              <Text style={styles.listTitle} numberOfLines={1}>
-                {song.title}
-              </Text>
-              <Text style={styles.listSub} numberOfLines={1}>
-                Song · {song.artist} — {song.album}
-              </Text>
-            </View>
-            <Text style={styles.duration}>{formatDuration(song.duration)}</Text>
-          </Pressable>
-        );
-      }}
-    />
-  );
-}
-
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#111' },
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 10 },
-  searchRow: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12 },
-  searchInput: {
-    flex: 1,
-    backgroundColor: '#1e1e1e',
-    color: '#fff',
-    borderRadius: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    fontSize: 15,
-    borderWidth: 1,
-    borderColor: '#2c2c2c',
+const createStyles = (t: ThemePalette) => StyleSheet.create({
+  container: { flex: 1, backgroundColor: 'transparent', paddingTop: 36 },
+  headerButton: { padding: 6 },
+  scrollContent: { paddingBottom: 28 },
+  hint: {
+    color: t.textSecondary,
+    fontSize: 14,
+    textAlign: 'center',
+    lineHeight: 20,
+    paddingHorizontal: 24,
+    paddingTop: 32,
   },
-  logout: { paddingVertical: 6 },
-  logoutText: { color: '#8ab8ff', fontSize: 14, fontWeight: '600' },
-  modeRow: { flexDirection: 'row', gap: 8, paddingHorizontal: 12, paddingBottom: 8 },
-  chip: {
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: 999,
-    backgroundColor: '#222',
-    borderWidth: 1,
-    borderColor: '#333',
-  },
-  chipActive: { backgroundColor: '#208aef', borderColor: '#208aef' },
-  chipText: { color: '#bbb', fontSize: 13, fontWeight: '600' },
-  chipTextActive: { color: '#fff' },
-  gridRow: { gap: 12 },
-  gridContent: { padding: 12, gap: 12 },
-  card: { flex: 1, maxWidth: '48.5%' },
-  cardArt: { width: '100%', aspectRatio: 1, borderRadius: 10, backgroundColor: '#222' },
-  cardArtPlaceholder: { alignItems: 'center', justifyContent: 'center' },
-  cardTitle: { color: '#fff', fontSize: 14, fontWeight: '600', marginTop: 8 },
-  cardArtist: { color: '#999', fontSize: 12, marginTop: 2 },
-  listContent: { paddingHorizontal: 12, paddingBottom: 12 },
-  listRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 8 },
-  listArt: { width: 48, height: 48, borderRadius: 6, backgroundColor: '#222' },
-  listText: { flex: 1 },
-  listTitle: { color: '#fff', fontSize: 15, fontWeight: '500' },
-  listSub: { color: '#999', fontSize: 13, marginTop: 2 },
-  duration: { color: '#888', fontSize: 13 },
-  playGlyph: { color: '#fff', fontSize: 16 },
-  error: { color: '#ff7b72', fontSize: 15, textAlign: 'center', lineHeight: 21 },
-  hint: { color: '#888', fontSize: 14, textAlign: 'center' },
 });

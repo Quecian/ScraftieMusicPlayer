@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -10,11 +10,17 @@ import {
   View,
 } from 'react-native';
 
+import { VinylDisc } from '@/components/vinyl-disc';
+import type { ThemePalette } from '@/constants/theme';
+import { useTheme } from '@/hooks/use-theme';
 import { NAVIDROME_SERVER_URL } from '@/config/navidrome-server';
 import { createSession, ping, saveSession } from '@/lib/subsonic';
 import { useStore } from '@/store/use-store';
 
+/** Midnight Vinyl connect screen — replaces the old black/blue login. */
 export function ConnectForm() {
+  const theme = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const setSession = useStore((s) => s.setSession);
   const server = NAVIDROME_SERVER_URL;
   const [username, setUsername] = useState('');
@@ -49,11 +55,13 @@ export function ConnectForm() {
     <KeyboardAvoidingView
       style={styles.container}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <Text style={styles.title}>Scraftie Music</Text>
-      <Text style={styles.subtitle}>
-        Log in to your Navidrome server. Your library, your server — nobody else's.
-      </Text>
-
+      <View style={styles.brand}>
+        <VinylDisc size={84} />
+        <Text style={styles.title}>Scraftie Music</Text>
+        <Text style={styles.subtitle}>
+          Log in to your Navidrome server. Your library, your server — nobody else&apos;s.
+        </Text>
+      </View>
 
       <Text style={styles.label}>Username</Text>
       <TextInput
@@ -61,7 +69,7 @@ export function ConnectForm() {
         value={username}
         onChangeText={setUsername}
         placeholder="Navidrome username"
-        placeholderTextColor="#777"
+        placeholderTextColor={theme.textFaint}
         autoCapitalize="none"
         autoCorrect={false}
         editable={!busy}
@@ -73,7 +81,7 @@ export function ConnectForm() {
         value={password}
         onChangeText={setPassword}
         placeholder="Navidrome password"
-        placeholderTextColor="#777"
+        placeholderTextColor={theme.textFaint}
         secureTextEntry
         autoCapitalize="none"
         autoCorrect={false}
@@ -88,7 +96,7 @@ export function ConnectForm() {
         onPress={onConnect}
         disabled={busy}>
         {busy ? (
-          <ActivityIndicator color="#fff" />
+          <ActivityIndicator color={theme.onAccent} />
         ) : (
           <Text style={styles.buttonText}>Connect</Text>
         )}
@@ -98,35 +106,35 @@ export function ConnectForm() {
         Your password itself is not stored. The app stores a salted login token in the
         phone&apos;s encrypted secure storage.
       </Text>
-      <View />
     </KeyboardAvoidingView>
   );
 }
 
-const styles = StyleSheet.create({
-  container: { flex: 1, padding: 24, justifyContent: 'center', backgroundColor: '#111' },
-  title: { color: '#fff', fontSize: 32, fontWeight: '700', marginBottom: 8 },
-  subtitle: { color: '#aaa', fontSize: 15, lineHeight: 21, marginBottom: 24 },
-  label: { color: '#ccc', fontSize: 13, fontWeight: '600', marginBottom: 6, marginTop: 12 },
+const createStyles = (t: ThemePalette) => StyleSheet.create({
+  container: { flex: 1, padding: 24, justifyContent: 'center', backgroundColor: 'transparent' },
+  brand: { alignItems: 'center', marginBottom: 18 },
+  title: { color: t.text, fontSize: 32, fontWeight: '700', marginTop: 16, marginBottom: 8 },
+  subtitle: { color: t.textSecondary, fontSize: 15, lineHeight: 21, textAlign: 'center' },
+  label: { color: t.textSecondary, fontSize: 13, fontWeight: '600', marginBottom: 6, marginTop: 12 },
   input: {
-    backgroundColor: '#1e1e1e',
-    color: '#fff',
+    backgroundColor: t.backgroundElement,
+    color: t.text,
     borderRadius: 10,
     paddingHorizontal: 14,
     paddingVertical: 12,
     fontSize: 16,
     borderWidth: 1,
-    borderColor: '#333',
+    borderColor: t.border,
   },
-  error: { color: '#ff7b72', marginTop: 16, fontSize: 14, lineHeight: 20 },
+  error: { color: t.danger, marginTop: 16, fontSize: 14, lineHeight: 20 },
   button: {
-    backgroundColor: '#208aef',
+    backgroundColor: t.amber,
     borderRadius: 10,
     paddingVertical: 14,
     alignItems: 'center',
     marginTop: 24,
   },
   buttonDisabled: { opacity: 0.6 },
-  buttonText: { color: '#fff', fontSize: 17, fontWeight: '600' },
-  note: { color: '#777', fontSize: 12, lineHeight: 17, marginTop: 16 },
+  buttonText: { color: t.onAccent, fontSize: 17, fontWeight: '700' },
+  note: { color: t.textFaint, fontSize: 12, lineHeight: 17, marginTop: 16 },
 });

@@ -45,12 +45,44 @@ export interface Song {
   duration?: number; // seconds
   track?: number;
   discNumber?: number;
+  /** Stream facts Navidrome reports per file — may be absent. */
+  bitRate?: number; // kb/s
+  suffix?: string; // file format, e.g. "mp3", "flac"
+  size?: number; // bytes
+  contentType?: string;
+  /** Present only when the server tags the track explicit. */
+  explicit?: boolean;
+  /**
+   * Server-side play stats (OpenSubsonic fields Navidrome maintains:
+   * play count and last-played timestamp). Present on song payloads
+   * from Navidrome; absent from servers that don't track them.
+   */
+  playCount?: number;
+  played?: string;
+}
+
+export interface Playlist {
+  id: string;
+  name: string;
+  comment?: string;
+  songCount?: number;
+  duration?: number; // seconds
+  coverArt?: string;
+  owner?: string;
+}
+
+export interface RadioStation {
+  id: string;
+  name: string;
+  streamUrl: string;
+  homePageUrl?: string;
 }
 
 export interface Artist {
   id: string;
   name: string;
   albumCount?: number;
+  songCount?: number;
   coverArt?: string;
 }
 
@@ -210,6 +242,62 @@ export async function getArtistAlbums(session: Session, id: string): Promise<Alb
   return asArray(body.artist?.album);
 }
 
+export interface ArtistDetail {
+  artist: Artist;
+  albums: Album[];
+}
+
+/** One artist with their albums (Subsonic getArtist, full payload). */
+export async function getArtist(session: Session, id: string): Promise<ArtistDetail> {
+  const body = await request<{ artist?: Artist & { album?: Album | Album[] } }>(
+    session,
+    'getArtist',
+    { id },
+  );
+  if (!body.artist) throw new Error('Artist not found');
+  const { album, ...artist } = body.artist;
+  return { artist: artist as Artist, albums: asArray(album) };
+}
+
+/**
+ * The server's top songs for an artist (Subsonic getTopSongs —
+ * Navidrome backs it with its chart data). Keyed by artist NAME,
+ * as the endpoint requires. May legitimately return an empty list
+ * for artists the chart source doesn't know.
+ */
+export async function getTopSongs(
+  session: Session,
+  artistName: string,
+  count = 5,
+): Promise<Song[]> {
+  const body = await request<{ topSongs?: { song?: Song | Song[] } }>(session, 'getTopSongs', {
+    artist: artistName,
+    count: String(count),
+  });
+  return asArray(body.topSongs?.song);
+}
+
+/**
+ * Dedicated artist image URL from getArtistInfo2, when the server
+ * has one (Navidrome serves its cached artist image this way).
+ * Returns undefined on any failure or absence — callers fall back
+ * to the artist's coverArt, then to a monogram.
+ */
+export async function getArtistInfoImageUrl(
+  session: Session,
+  id: string,
+): Promise<string | undefined> {
+  try {
+    const body = await request<{
+      artistInfo2?: { artistImageUrl?: string; largeImageUrl?: string; mediumImageUrl?: string };
+    }>(session, 'getArtistInfo2', { id });
+    const info = body.artistInfo2;
+    return info?.largeImageUrl ?? info?.artistImageUrl ?? info?.mediumImageUrl ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export interface SearchResults {
   albums: Album[];
   songs: Song[];
@@ -235,13 +323,121 @@ export function streamUrl(session: Session, songId: string): string {
   return buildUrl(session, 'stream', { id: songId });
 }
 
+/**
+ * Original-file download URL (Subsonic `download` endpoint — no
+ * transcoding), used by offline listening. Auth rides along as query
+ * params exactly like streamUrl, so it inherits the tailnet proxy
+ * routing from buildUrl.
+ */
+export function downloadUrl(session: Session, songId: string): string {
+  return buildUrl(session, 'download', { id: songId });
+}
+
+export async function getPlaylists(session: Session): Promise<Playlist[]> {
+  const body = await request<{ playlists?: { playlist?: Playlist | Playlist[] } }>(
+    session,
+    'getPlaylists',
+  );
+  return asArray(body.playlists?.playlist);
+}
+
+export async function getPlaylist(
+  session: Session,
+  id: string,
+): Promise<{ playlist: Playlist; songs: Song[] }> {
+  const body = await request<{ playlist?: Playlist & { entry?: Song | Song[] } }>(
+    session,
+    'getPlaylist',
+    { id },
+  );
+  if (!body.playlist) throw new Error('Playlist not found');
+  const { entry, ...playlist } = body.playlist;
+  return { playlist: playlist as Playlist, songs: asArray(entry) };
+}
+
+export async function getRadioStations(session: Session): Promise<RadioStation[]> {
+  const body = await request<{
+    internetRadioStations?: { internetRadioStation?: RadioStation | RadioStation[] };
+  }>(session, 'getInternetRadioStations');
+  return asArray(body.internetRadioStations?.internetRadioStation);
+}
+
+/** Songs the user has starred (favorited) on the server. */
+export async function getStarredSongs(session: Session): Promise<Song[]> {
+  const body = await request<{ starred2?: { song?: Song | Song[] } }>(session, 'getStarred2');
+  return asArray(body.starred2?.song);
+}
+
+export interface Starred {
+  albums: Album[];
+  songs: Song[];
+  artists: Artist[];
+}
+
+/** Everything the user has starred on the server (getStarred2). */
+export async function getStarred(session: Session): Promise<Starred> {
+  const body = await request<{
+    starred2?: {
+      album?: Album | Album[];
+      song?: Song | Song[];
+      artist?: Artist | Artist[];
+    };
+  }>(session, 'getStarred2');
+  return {
+    albums: asArray(body.starred2?.album),
+    songs: asArray(body.starred2?.song),
+    artists: asArray(body.starred2?.artist),
+  };
+}
+
+export async function starSong(session: Session, songId: string): Promise<void> {
+  await request(session, 'star', { id: songId });
+}
+
+export async function unstarSong(session: Session, songId: string): Promise<void> {
+  await request(session, 'unstar', { id: songId });
+}
+
+/**
+ * Lyrics for a song, when the server has them (embedded tags).
+ * Returns null when the server has no lyrics for the track — the
+ * player shows an honest empty state in that case.
+ */
+export async function getLyrics(
+  session: Session,
+  artist: string,
+  title: string,
+): Promise<string | null> {
+  try {
+    const body = await request<{ lyrics?: { value?: string; _: string } | { value?: string } }>(
+      session,
+      'getLyrics',
+      { artist, title },
+    );
+    const raw = (body.lyrics as { _?: string; value?: string } | undefined)?._ ??
+      (body.lyrics as { value?: string } | undefined)?.value;
+    const text = typeof raw === 'string' ? raw.trim() : '';
+    return text.length > 0 ? text : null;
+  } catch {
+    return null;
+  }
+}
+
 export function coverArtUrl(session: Session, coverArtId: string | undefined, size = 300): string | undefined {
   if (!coverArtId) return undefined;
   return buildUrl(session, 'getCoverArt', { id: coverArtId, size: String(size) });
 }
 
 export function formatDuration(totalSeconds: number | undefined): string {
-  if (!totalSeconds || totalSeconds < 0) return '';
+  // Publication pass (2026-12-08): 0 is a real position, not
+  // a missing value - it renders "0:00". The old guard
+  // conflated the two (`!totalSeconds` is true for 0), so
+  // the player's elapsed-time label sat BLANK for the first
+  // beat of every track, until the first progress poll
+  // landed a nonzero position - one of the stale-looking
+  // labels in his track-change recordings. Only a genuinely
+  // absent or invalid duration renders empty.
+  if (totalSeconds == null || totalSeconds < 0 || Number.isNaN(totalSeconds)) return '';
   const s = Math.floor(totalSeconds);
   const m = Math.floor(s / 60);
   const h = Math.floor(m / 60);

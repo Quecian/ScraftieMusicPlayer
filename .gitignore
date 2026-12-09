@@ -51,3 +51,4 @@ android/keystore.properties
 credentials.json
 **/credentials.json
 *.keystore
+assets/images.zip

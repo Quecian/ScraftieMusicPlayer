@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 
+import type { ThemePalette } from '@/constants/theme';
+import { useTheme } from '@/hooks/use-theme';
 import { refreshTailnetStatus, startTailnet } from '@/services/tailnet';
 import {
   getTailnetStatus,
@@ -21,6 +23,8 @@ import {
  * - Node up: renders nothing.
  */
 export function TailnetBanner() {
+  const theme = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const [status, setStatus] = useState<TailnetStatus>(getTailnetStatus());
 
   useEffect(() => subscribeTailnet(setStatus), []);
@@ -75,12 +79,12 @@ export function TailnetBanner() {
   );
 }
 
-const styles = StyleSheet.create({
-  wrap: { backgroundColor: '#2a2118', padding: 12, gap: 8, borderTopWidth: 1, borderTopColor: '#4a3a20' },
-  text: { color: '#f0d9a8', fontSize: 13, lineHeight: 18 },
+const createStyles = (t: ThemePalette) => StyleSheet.create({
+  wrap: { backgroundColor: t.backgroundSelected, padding: 12, gap: 8, borderTopWidth: 1, borderTopColor: t.amberDim },
+  text: { color: t.text, fontSize: 13, lineHeight: 18 },
   row: { flexDirection: 'row', gap: 10, alignItems: 'center' },
-  button: { backgroundColor: '#208aef', borderRadius: 8, paddingHorizontal: 14, paddingVertical: 9 },
-  buttonText: { color: '#fff', fontSize: 14, fontWeight: '600' },
+  button: { backgroundColor: t.amber, borderRadius: 8, paddingHorizontal: 14, paddingVertical: 9 },
+  buttonText: { color: t.onAccent, fontSize: 14, fontWeight: '700' },
   secondary: { paddingHorizontal: 8, paddingVertical: 9 },
-  secondaryText: { color: '#8ab8ff', fontSize: 14, fontWeight: '600' },
+  secondaryText: { color: t.amber, fontSize: 14, fontWeight: '600' },
 });
